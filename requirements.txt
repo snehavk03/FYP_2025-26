@@ -1,0 +1,12 @@
+fastapi
+uvicorn[standard]
+python-multipart
+requests
+python-docx
+pdfplumber
+pydantic
+python-dotenv
+google-generativeai
+streamlit
+weasyprint
+pytest

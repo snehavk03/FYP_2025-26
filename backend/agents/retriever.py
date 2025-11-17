@@ -1,9 +1,18 @@
+import json
+import pathlib
 from backend.gemini_client import call_gemini
-import pathlib,json
-PROMPT=pathlib.Path('prompts/retrieval.txt').read_text()
 
-def retrieve_cases_for_clause(t):
- p=PROMPT.replace('<<<CLAUSE_TEXT>>>',t)
- r=call_gemini(p)['text']
- try:return json.loads(r[r.find('['):])
- except:return []
+PROMPT = pathlib.Path("prompts/retrieval.txt").read_text()
+
+def retrieve_cases_for_clause(text):
+    prompt = PROMPT.replace("<<<CLAUSE_TEXT>>>", text)
+
+    raw = call_gemini(prompt)   # raw = JSON string
+
+    try:
+        data = json.loads(raw)  # convert JSON string → dict
+        # expecting: {"cases":[ ... ]}
+        return data.get("cases", [])
+    except Exception as e:
+        print("Retriever JSON error:", e)
+        return []

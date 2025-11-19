@@ -13,7 +13,7 @@ from backend.agents.retriever import retrieve_cases_for_clause
 from backend.agents.compliance import analyze_compliance
 from backend.agents.explainer import explain_clause
 from backend.agents.report_generator import generate_report_html
-from backend.agents.risk_scanner import quick_risk
+from backend.agents.risk_scanner import quick_risk_batch
 
 app = FastAPI()
 
@@ -81,24 +81,24 @@ async def analyze_document(fid: str):
     data = load_json(js)
     clauses = data.get("clauses", [])
     errors = []
-    risk_summary = []
 
     # ------------------------------------------------------------
     # 1) QUICK RISK SCAN FOR ALL CLAUSES
     # ------------------------------------------------------------
+    try:
+        batch_risks = quick_risk_batch(clauses)
+    except Exception as e:
+        batch_risks = {}
+        errors.append({"stage": "quick_risk_batch", "error": str(e)})
+
+    # Attach risk to each clause
+    risk_summary = []
     for c in clauses:
-        text = c.get("text", "")
-        cid = c.get("clause_id", "unknown")
-
-        try:
-            risk = quick_risk(text)
-        except Exception as e:
-            risk = "Medium"
-            errors.append({"clause_id": cid, "stage": "quick_risk", "error": str(e)})
-
+        cid = c.get("clause_id")
+        risk = batch_risks.get(str(cid), "Medium")
         risk_summary.append({
             "clause_id": cid,
-            "text": text,
+            "text": c.get("text", ""),
             "risk": risk
         })
 

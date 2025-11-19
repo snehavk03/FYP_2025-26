@@ -1,6 +1,7 @@
 import streamlit as st
 import requests
 import json
+from components.button import cooldown_button
 
 API = "http://127.0.0.1:8000"
 
@@ -43,48 +44,55 @@ if "clauses" in st.session_state:
         st.markdown(f"### Clause {idx+1}")
         st.write(c)
 
-    if st.button("Analyze Risk Level"):
-        with st.spinner("Analyzing for risky clauses..."):
-            r = requests.post(f"{API}/analyze_document/{st.session_state['fid']}")
+    if st.button("Scan Risky Clauses"):
+        with st.spinner("Scanning for risky clauses..."):
+            r = requests.post(f"{API}/scan_risky/{st.session_state['fid']}")
 
-        try:
-            result = r.json()
-        except:
-            st.error("Backend returned invalid JSON.")
-            st.stop()
+        result = r.json()
+        risky_clauses = result.get("risky_clauses", [])
+        st.session_state["risky"] = risky_clauses
 
-        # Store analyses safely
-        st.session_state["analyses"] = result
-
-        st.success("Analysis completed!")
+        if risky_clauses:
+            st.success("Risky clauses found!")
+        else:
+            st.info("No risky clauses found.")
 
 
 # --------------------------------------------------
 # 3. Analysis Output (Safe Handling)
 # --------------------------------------------------
-if "analyses" in st.session_state:
-    result = st.session_state["analyses"]
+if "risky" in st.session_state:
+    risky = st.session_state["risky"]
+    st.subheader("Risky Clauses")
 
-    st.subheader("Risk Assessment Result")
+    for rc in risky:
+        st.write(f"### Clause {rc['clause_id']} — Risk: {rc['risk']}")
+        st.write(rc["text"])
+        st.markdown("---")
 
-    full_analyses = result.get("full_analyses", [])
+    # Select next clause
+    ids = [c["clause_id"] for c in risky]
+    selected = st.selectbox("Select clause to analyze:", ids)
 
-    # Filter clauses with High or Medium risk
-    risky_clauses = [c for c in full_analyses if c.get("risk") in ["High", "Medium"]]
+    # Cooldown-required button
+    if cooldown_button("analyze_one", f"Analyze Clause {selected}", cooldown=60):
+        with st.spinner("Analyzing clause..."):
+            res = requests.post(
+                f"{API}/analyze_single_clause/{st.session_state['fid']}/{selected}"
+            )
 
-    if not risky_clauses:
-        st.info("✅ No risky clauses found in the uploaded document.")
-    else:
-        for rc in risky_clauses:
-            st.markdown("### 🔴 Clause")
-            st.write(rc["clause"].get("text", ""))
-            st.markdown("**Risk Level:**")
-            st.write(rc.get("risk", "Unknown"))
-            st.markdown("**Explanation:**")
-            explanation = rc.get("explainability", {})
-            st.write(explanation.get("one_line_summary", "No explanation available."))
-            st.markdown("---")
+        out = res.json()
+        st.session_state.setdefault("detailed", [])
+        st.session_state["detailed"].append(out)
 
+        st.success("Analysis complete!")
+
+# Show already analyzed clauses
+if "detailed" in st.session_state:
+    st.subheader("Completed Analyses")
+    for entry in st.session_state["detailed"]:
+        st.json(entry)
+        st.write("---")
 
 # --------------------------------------------------
 # 4. USER CAN PICK ANY CLAUSE FOR FULL EXPLANATION

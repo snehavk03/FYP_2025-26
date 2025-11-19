@@ -308,3 +308,34 @@ async def generate_report(fid: str):
 
     return {"report": html_path}
 # ----------------------------------------------------
+
+@app.post("/scan_risky/{fid}")
+async def scan_risky(fid: str):
+    js = f"{ST}/{fid}.json"
+
+    if not os.path.exists(js):
+        return {"error": "file_id not found"}
+
+    data = load_json(js)
+    clauses = data.get("clauses", [])
+
+    try:
+        batch_risks = quick_risk_batch(clauses)
+    except Exception as e:
+        return {"error": f"quick_risk_batch failed: {e}"}
+
+    risky = []
+    for c in clauses:
+        cid = c["clause_id"]
+        risk = batch_risks.get(str(cid), "Medium")
+        if risk in ["High", "Medium"]:      # store risky clauses
+            risky.append({
+                "clause_id": cid,
+                "text": c["text"],
+                "risk": risk
+            })
+
+    return {
+        "status": "ok",
+        "risky_clauses": risky
+    }

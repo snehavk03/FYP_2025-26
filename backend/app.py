@@ -2,6 +2,7 @@ import os
 import uuid
 import shutil
 import traceback
+import json
 
 from fastapi import FastAPI, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +15,10 @@ from backend.agents.compliance import analyze_compliance
 from backend.agents.explainer import explain_clause
 from backend.agents.report_generator import generate_report_html
 from backend.agents.risk_scanner import quick_risk_batch
+
+# NEW IMPORTS
+from backend.gemini_client import call_gemini_for_clause, safe_call_gemini
+from backend.agents.full_report_generator import generate_full_report
 
 app = FastAPI()
 
@@ -28,6 +33,7 @@ app.add_middleware(
 ST = "backend/storage"
 os.makedirs(ST, exist_ok=True)
 
+RISK_SCORE = {"High": 3, "Medium": 2, "Low": 1}
 
 # ----------------------------------------------------
 @app.get("/")
@@ -69,8 +75,6 @@ async def process_document(file: UploadFile = File(...)):
 # ----------------------------------------------------
 # ANALYZE DOCUMENT (SAFE, ERROR-PROOF)
 # ----------------------------------------------------
-RISK_SCORE = {"High": 3, "Medium": 2, "Low": 1}
-
 @app.post("/analyze_document/{fid}")
 async def analyze_document(fid: str):
     js = f"{ST}/{fid}.json"
@@ -82,9 +86,7 @@ async def analyze_document(fid: str):
     clauses = data.get("clauses", [])
     errors = []
 
-    # ------------------------------------------------------------
     # 1) QUICK RISK SCAN FOR ALL CLAUSES
-    # ------------------------------------------------------------
     try:
         batch_risks = quick_risk_batch(clauses)
     except Exception as e:
@@ -102,22 +104,17 @@ async def analyze_document(fid: str):
             "risk": risk
         })
 
-    # ------------------------------------------------------------
     # 2) SORT CLAUSES BY RISK (High -> Medium -> Low)
-    # ------------------------------------------------------------
     sorted_risks = sorted(
         risk_summary,
         key=lambda x: RISK_SCORE.get(x["risk"], 1),
         reverse=True
     )
 
-    # ------------------------------------------------------------
     # 3) SELECT TOP 3 (OR ALL HIGH-RISK CLAUSES)
-    # ------------------------------------------------------------
     high_risk_only = [c for c in sorted_risks if c["risk"] == "High"]
 
     if len(high_risk_only) == 0:
-    # No risky clauses found → return early
         result = {
             "status": "no_risky_clauses",
             "message": "No risky clauses found in the document.",
@@ -128,20 +125,16 @@ async def analyze_document(fid: str):
         }
         save_json(result, f"{ST}/{fid}_analysis.json")
         return result
-    
+
     if len(high_risk_only) >= 3:
         selected = high_risk_only
     else:
         selected = sorted_risks[:3]
 
-    # Convert to dict for clause lookup
     clause_map = {c["clause_id"]: c for c in clauses}
-
     full_analyses = []
 
-    # ------------------------------------------------------------
     # 4) FULL ANALYSIS ONLY FOR SELECTED CLAUSES
-    # ------------------------------------------------------------
     for item in selected:
         cid = item["clause_id"]
         clause_obj = clause_map.get(cid, {})
@@ -174,14 +167,13 @@ async def analyze_document(fid: str):
                 }
                 errors.append({"clause_id": cid, "stage": "compliance", "error": str(e)})
 
-            # 4) EXPLAINABILITY
+            # 4) EXPLAINABILITY (SAFE)
             try:
                 explanation = explain_clause(clause_text, classification)
             except Exception as e:
                 explanation = {"headline": "Error", "bullets": [], "one_line_summary": ""}
                 errors.append({"clause_id": cid, "stage": "explainability", "error": str(e)})
 
-            # APPEND FINAL ANALYSIS OBJECT
             full_analyses.append({
                 "clause_id": cid,
                 "clause": clause_obj,
@@ -193,15 +185,8 @@ async def analyze_document(fid: str):
             })
 
         except Exception as e:
-            errors.append({
-                "clause_id": cid,
-                "stage": "analysis_loop",
-                "error": str(e)
-            })
+            errors.append({"clause_id": cid, "stage": "analysis_loop", "error": str(e)})
 
-    # ------------------------------------------------------------
-    # SAVE OUTPUT
-    # ------------------------------------------------------------
     result = {
         "risk_summary": sorted_risks,
         "selected_for_full_analysis": [c["clause_id"] for c in selected],
@@ -210,78 +195,62 @@ async def analyze_document(fid: str):
     }
 
     save_json(result, f"{ST}/{fid}_analysis.json")
-
     return result
 # ----------------------------------------------------
 
+
 # ----------------------------------------------------
-# ANALYZE A SINGLE CLAUSE
+# ANALYZE SINGLE CLAUSE
 # ----------------------------------------------------
 @app.post("/analyze_single_clause/{fid}/{clause_id}")
 async def analyze_single_clause(fid: str, clause_id: int):
     js = f"{ST}/{fid}.json"
-
     if not os.path.exists(js):
         return {"error": "file_id not found"}
 
     data = load_json(js)
     clauses = data.get("clauses", [])
 
-    # --- Find the clause ---
     target_clause = None
     for c in clauses:
         if str(c.get("clause_id")) == str(clause_id):
             target_clause = c
             break
 
-    if target_clause is None:
+    if not target_clause:
         return {"error": f"Clause ID {clause_id} not found"}
 
     clause_text = target_clause.get("text", "")
-
-    # ----------------------------------------------------
-    # SAFE WRAPPED ANALYSIS (same flow as multi-clause)
-    # ----------------------------------------------------
     errors = {}
 
-    # 1) CLASSIFICATION
+    # CLASSIFICATION
     try:
         classification = classify_clause(clause_text)
     except Exception as e:
-        errors["classification"] = str(e)
         classification = {"label": "error", "confidence": 0}
+        errors["classification"] = str(e)
 
-    # 2) CASE RETRIEVAL
+    # CASE RETRIEVAL
     try:
         cases = retrieve_cases_for_clause(clause_text)
     except Exception as e:
-        errors["retriever"] = str(e)
         cases = []
+        errors["retriever"] = str(e)
 
-    # 3) COMPLIANCE
+    # COMPLIANCE
     try:
         compliance = analyze_compliance(clause_text, cases)
     except Exception as e:
+        compliance = {"risk_level": "Medium", "provisions": [], "explanation": [], "suggested_fix": "", "certainty": 0.3, "citation_needed": True}
         errors["compliance"] = str(e)
-        compliance = {
-            "risk_level": "Medium",
-            "provisions": [],
-            "explanation": [],
-            "suggested_fix": "",
-            "certainty": 0.3,
-            "citation_needed": True
-        }
 
-    # 4) EXPLAINABILITY
+    # EXPLAINABILITY
     try:
         explanation = explain_clause(clause_text, classification.get("label", ""))
     except Exception as e:
-        errors["explainability"] = str(e)
         explanation = {"headline": "Error", "bullets": [], "one_line_summary": ""}
+        errors["explainability"] = str(e)
 
-    # ----------------------------------------------------
-    # PACKAGE RESULT
-    # ----------------------------------------------------
     result = {
         "clause": target_clause,
         "classification": classification,
@@ -292,10 +261,11 @@ async def analyze_single_clause(fid: str, clause_id: int):
     }
 
     return {"analysis": result}
+# ----------------------------------------------------
 
 
 # ----------------------------------------------------
-# REPORT GENERATION
+# EXISTING REPORT GENERATION
 # ----------------------------------------------------
 @app.get("/generate_report/{fid}")
 async def generate_report(fid: str):
@@ -305,12 +275,54 @@ async def generate_report(fid: str):
         return {"error": "analysis not found"}
 
     data = load_json(analysis_path)
+
+    # Ensure full_analyses exists to avoid failures
+    if "full_analyses" not in data:
+        data["full_analyses"] = []
+
     html = generate_report_html(data)
-
     html_path = f"{ST}/{fid}.html"
-
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(html)
 
     return {"report": html_path}
+# ----------------------------------------------------
+
+
+# ----------------------------------------------------
+# NEW FULL GEMINI-BASED REPORT GENERATION
+# ----------------------------------------------------
+@app.get("/generate_full_report/{fid}")
+async def generate_full_report_endpoint(fid: str):
+    """
+    Generates a full report using Gemini API for all clauses.
+    Includes dynamic headings, risk reasons, and HTML + JSON output.
+    """
+    json_path = f"{ST}/{fid}.json"
+    if not os.path.exists(json_path):
+        return {"error": "file_id not found"}
+
+    data = load_json(json_path)
+    clauses = data.get("clauses", [])
+
+    # Safe full report generation
+    try:
+        completed_analyses = generate_full_report(clauses)
+    except Exception as e:
+        completed_analyses = [{"heading": "unknown", "clause": c.get("text", ""), "reason": str(e)} for c in clauses]
+
+    # Generate HTML
+    try:
+        html = generate_report_html({
+            "completed_analyses": completed_analyses,
+            "original_clauses": clauses
+        })
+    except Exception as e:
+        return {"error": f"HTML generation failed: {str(e)}"}
+
+    html_path = f"{ST}/{fid}_full_report.html"
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html)
+
+    return {"completed_analyses": completed_analyses, "report_path": html_path}
 # ----------------------------------------------------

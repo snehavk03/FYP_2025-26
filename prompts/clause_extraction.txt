@@ -5,27 +5,16 @@ Task: Split the input contract text into discrete, logically coherent clauses. U
 Output schema (exact):
 [
   {"clause_id": 1, "heading": "Termination", "text": "Either party may terminate..."},
-  {"clause_id": 2, "heading": "Confidentiality", "text": "Both parties agree to maintain..."},
-  ...
+  {"clause_id": 2, "heading": "Confidentiality", "text": "Both parties agree to maintain..."}
 ]
 
 Rules (must follow exactly):
-1. Use clause_id starting at 1, increment by 1.
-2. If a heading is present (like 'Termination' or numbered '1. Termination'), put it in heading; otherwise set heading to "".
-3. Do not include the full contract preamble (title, parties) as a clause; skip or put as heading "Preamble" with short text (optional).
-4. Each 'text' must be clean (no linebreaks except paragraphs) and trimmed to 2000 characters max.
-5. If you are not certain about a split, still split conservatively and set heading to "" if unknown.
-6. Respond ONLY with the JSON array, no explanation, no extra characters.
-
-Example (few-shot):
-InputText:
-"Service Agreement\n\n1. Termination\nEither party may terminate by 30 days notice.\n\n2. Confidentiality\nBoth parties agree to keep confidential..."
-
-Output:
-[
-  {"clause_id":1,"heading":"Termination","text":"Either party may terminate by 30 days notice."},
-  {"clause_id":2,"heading":"Confidentiality","text":"Both parties agree to keep confidential"}
-]
+1. clause_id starts from 1 and increments by 1.
+2. If a heading exists, put it in heading; else heading="".
+3. Skip preamble or mark as heading "Preamble".
+4. text <= 2000 characters.
+5. If unsure, split conservatively.
+6. Respond ONLY with the JSON array.
 
 InputText:
-<<<INPUT_TEXT>>>
+<<>>

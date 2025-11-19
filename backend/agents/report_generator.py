@@ -1,7 +1,14 @@
+# backend/agents/report_generator.py
+import json
+import pathlib
 from backend.gemini_client import call_gemini
-import pathlib,json
-PROMPT=pathlib.Path('prompts/report_generation.txt').read_text()
 
-def generate_report_html(a):
- p=PROMPT.replace('<<<ANALYSES_JSON>>>',json.dumps(a))
- return call_gemini(p,max_output_tokens=1500)['text']
+PROMPT_PATH = pathlib.Path("prompts/report_generation.txt")
+PROMPT = PROMPT_PATH.read_text() if PROMPT_PATH.exists() else "Write full HTML report. <<>>"
+
+def generate_report_html(analysis_payload: dict) -> str:
+    payload = json.dumps(analysis_payload, ensure_ascii=False)
+    prompt = PROMPT.replace("<<>>", payload)
+    raw = call_gemini(prompt, temperature=0.0, max_output_tokens=1500)
+    # we expect HTML string; return raw (but strip minor wrappers)
+    return raw

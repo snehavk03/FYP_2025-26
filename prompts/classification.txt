@@ -17,4 +17,4 @@ Clause: "This Agreement shall be governed by the laws of India."
 Output: {"label":"jurisdiction","confidence":0.90,"reason":"governing law clause"}
 
 Clause:
-<<<CLAUSE_TEXT>>>
+<<>>

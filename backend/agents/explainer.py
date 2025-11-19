@@ -1,52 +1,34 @@
 # backend/agents/explainer.py
-
 import json
 import pathlib
+from typing import Dict
 from backend.gemini_client import call_gemini
 
-PROMPT = pathlib.Path("prompts/explainability.txt").read_text()
+PROMPT_PATH = pathlib.Path("prompts/explainability.txt")
+PROMPT = PROMPT_PATH.read_text() if PROMPT_PATH.exists() else "<<>>"
 
-def explain_clause(clause_text, compliance_or_label):
-    """
-    compliance_or_label:
-        - dict (compliance analysis JSON)
-        - string (label from classifier)
-
-    Returns safe parsed JSON or fallback explanation.
-    """
-
-    # Normalize second argument into JSON text
-    if isinstance(compliance_or_label, dict):
-        comp_str = json.dumps(compliance_or_label, ensure_ascii=False)
-    else:
-        comp_str = json.dumps({"label": str(compliance_or_label)}, ensure_ascii=False)
-
-    # Build prompt
-    prompt = (
-        PROMPT
-        .replace("<<<CLAUSE_TEXT>>>", clause_text)
-        .replace("<<<COMPLIANCE_JSON>>>", comp_str)
-    )
-
-    # Call Gemini
-    resp = call_gemini(prompt, max_output_tokens=400, temperature=0.0)
-
-    # Extract model text safely
-    raw_text = resp.get("text", "") if isinstance(resp, dict) else str(resp)
-
-    # Try parsing JSON
+def _extract_json(raw: str):
+    if not isinstance(raw, str):
+        raw = str(raw)
+    # prefer object
+    start = raw.find("{")
+    if start == -1:
+        return None
     try:
-        start = raw_text.index("{")  # safer than find(), throws exception on failure
-        json_str = raw_text[start:]
-        return json.loads(json_str)
+        return json.loads(raw[start:])
+    except Exception:
+        try:
+            return json.loads(raw)
+        except Exception:
+            return None
 
-    except Exception as e:
-        print("⚠️ explainer.py JSON parsing error:", e)
-        print("Raw model output:", raw_text)
-
-        # Safe fallback
-        return {
-            "headline": "Explanation not available",
-            "bullets": [],
-            "one_line_summary": ""
-        }
+def explain_clause(clause_text: str, context: dict = None) -> Dict:
+    # Your prompt file was simple 'Explain simply. <<>> <<>>'
+    context_str = json.dumps(context or {}, ensure_ascii=False)
+    prompt = PROMPT.replace("<<>>", clause_text, 1).replace("<<>>", context_str, 1) if PROMPT.count("<<>>")>=2 else PROMPT.replace("<<>>", clause_text)
+    raw = call_gemini(prompt, temperature=0.0, max_output_tokens=400)
+    parsed = _extract_json(raw)
+    if isinstance(parsed, dict):
+        return parsed
+    # fallback simple explanation object
+    return {"one_line_summary": clause_text[:200], "bullets": [], "advice": []}

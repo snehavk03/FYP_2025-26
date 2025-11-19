@@ -1,2 +1,10 @@
-System: Retrieve Indian cases.
-<<<CLAUSE_TEXT>>>
+System: Retrieve Indian legal cases relevant to the clause. Return ONLY JSON.
+
+Return JSON as either:
+[
+  {"title":"...", "summary":"..."},
+  ...
+]
+
+Clause:
+<<>>

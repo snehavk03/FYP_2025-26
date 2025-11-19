@@ -1,12 +1,19 @@
+# backend/app.py
+
+# --- Load environment + debug print -------------------------
+from dotenv import load_dotenv
+load_dotenv()
+
 import os
-import uuid
-import shutil
-import traceback
+print("DEBUG GEMINI KEY:", os.environ.get("GEMINI_API_KEY"))
+# ------------------------------------------------------------
 
-from fastapi import FastAPI, UploadFile, File
+from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from typing import Dict, Any
+import uvicorn
 
-from backend.utils import extract_text_from_pdf, extract_text_from_docx, save_json, load_json
+from backend.utils import extract_text_from_pdf_bytes
 from backend.agents.clause_extractor import extract_clauses_from_text
 from backend.agents.classifier import classify_clause
 from backend.agents.retriever import retrieve_cases_for_clause
@@ -15,8 +22,6 @@ from backend.agents.explainer import explain_clause
 from backend.agents.report_generator import generate_report_html
 
 app = FastAPI()
-
-# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -24,158 +29,106 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-ST = "backend/storage"
-os.makedirs(ST, exist_ok=True)
+def risk_scoring(clause: Dict) -> float:
+    cls = classify_clause(clause.get("text", "") + " " + clause.get("heading", ""))
+    base = cls.get("confidence", 0.0)
+    bonus = 0.0
+    txt = (clause.get("text", "") + " " + clause.get("heading", "")).lower()
 
+    if "indemnif" in txt or "liabilit" in txt:
+        bonus += 0.15
+    if "terminate" in txt or "breach" in txt or "penalty" in txt:
+        bonus += 0.12
+    if "confidential" in txt or "privacy" in txt:
+        bonus += 0.08
 
-# ----------------------------------------------------
-@app.get("/")
-async def root():
-    return {"status": "Backend running successfully"}
-# ----------------------------------------------------
+    return min(1.0, float(round(base + bonus, 3)))
 
+@app.get("/health")
+def health():
+    return {"status": "ok"}
 
-# ----------------------------------------------------
-# PROCESS DOCUMENT
-# ----------------------------------------------------
-@app.post("/process_document")
-async def process_document(file: UploadFile = File(...)):
-    fid = str(uuid.uuid4())
-    ext = os.path.splitext(file.filename)[1].lower()
-    path = f"{ST}/{fid}{ext}"
+@app.post("/analyze_pdf_pipeline")
+async def analyze_pdf_pipeline(file: UploadFile = File(...)):
+    if not file:
+        raise HTTPException(status_code=400, detail="file required")
 
-    # Save uploaded file
-    with open(path, "wb") as f:
-        shutil.copyfileobj(file.file, f)
+    data = await file.read()
 
-    # Extract text
-    if ext == ".pdf":
-        text = extract_text_from_pdf(path)
-    elif ext == ".docx":
-        text = extract_text_from_docx(path)
-    else:
-        return {"error": "Unsupported file type"}
+    try:
+        text = extract_text_from_pdf_bytes(data)
+    except Exception:
+        try:
+            text = data.decode("utf-8", errors="ignore")
+        except Exception:
+            text = ""
 
-    # Extract clauses
     clauses = extract_clauses_from_text(text)
 
-    save_json({"clauses": clauses}, f"{ST}/{fid}.json")
+    for c in clauses:
+        c["risk_score"] = risk_scoring(c)
 
-    return {"file_id": fid, "clauses": clauses}
-# ----------------------------------------------------
-
-
-# ----------------------------------------------------
-# ANALYZE DOCUMENT (SAFE, ERROR-PROOF)
-# ----------------------------------------------------
-@app.post("/analyze_document/{fid}")
-async def analyze_document(fid: str):
-    js = f"{ST}/{fid}.json"
-
-    if not os.path.exists(js):
-        return {"error": "file_id not found"}
-
-    data = load_json(js)
-    clauses = data.get("clauses", [])
+    clauses_sorted = sorted(clauses, key=lambda x: x["risk_score"], reverse=True)
+    top3 = clauses_sorted[:3]
 
     analyses = []
-    errors = []  # collect all errors safely
+    for c in top3:
+        cls = classify_clause(c.get("text", "") + " " + c.get("heading", ""))
+        cases = retrieve_cases_for_clause(c.get("text", ""))
+        comp = analyze_compliance(c.get("text", ""), cases)
+        expl = explain_clause(c.get("text", ""), {"classification": cls, "compliance": comp})
 
-    for c in clauses:
-        clause_text = c.get("text", "")
-        cid = c.get("clause_id", "unknown")
+        analyses.append({
+            "clause": c,
+            "classification": cls,
+            "cases": cases,
+            "compliance": comp,
+            "explain": expl
+        })
 
-        try:
-            # -----------------------------
-            # 1) CLASSIFICATION
-            # -----------------------------
-            try:
-                classification = classify_clause(clause_text)
-            except Exception as e:
-                classification = {"label": "error", "confidence": 0}
-                errors.append({"clause_id": cid, "stage": "classification", "error": str(e)})
+    return {
+        "clauses": clauses_sorted,
+        "top3_analyses": analyses,
+        "doc_text_len": len(text)
+    }
 
-            # -----------------------------
-            # 2) CASE RETRIEVAL
-            # -----------------------------
-            try:
-                cases = retrieve_cases_for_clause(clause_text)
-            except Exception as e:
-                cases = []
-                errors.append({"clause_id": cid, "stage": "retriever", "error": str(e)})
+@app.post("/analyze_clause")
+async def analyze_clause(clause: Dict[str, Any]):
+    if not clause or "text" not in clause:
+        raise HTTPException(status_code=400, detail="clause with 'text' required")
 
-            # -----------------------------
-            # 3) COMPLIANCE
-            # -----------------------------
-            try:
-                compliance = analyze_compliance(clause_text, cases)
-            except Exception as e:
-                compliance = {
-                    "risk_level": "Medium",
-                    "provisions": [],
-                    "explanation": [],
-                    "certainty": 0.2
-                }
-                errors.append({"clause_id": cid, "stage": "compliance", "error": str(e)})
+    cls = classify_clause(clause.get("text", "") + " " + clause.get("heading", ""))
+    cases = retrieve_cases_for_clause(clause.get("text", ""))
+    comp = analyze_compliance(clause.get("text", ""), cases)
+    expl = explain_clause(clause.get("text", ""), {"classification": cls, "compliance": comp})
 
-            # -----------------------------
-            # 4) EXPLAINABILITY
-            # -----------------------------
-            try:
-                label = classification.get("label", "")
-                explanation = explain_clause(clause_text, label)
-            except Exception as e:
-                explanation = {"headline": "Error", "bullets": [], "one_line_summary": ""}
-                errors.append({"clause_id": cid, "stage": "explainability", "error": str(e)})
+    return {
+        "clause": clause,
+        "classification": cls,
+        "cases": cases,
+        "compliance": comp,
+        "explain": expl
+    }
 
-            # Append consistent result
-            analyses.append({
-                "clause": c,
-                "classification": classification,
-                "cases": cases,
-                "compliance": compliance,
-                "explainability": explanation
-            })
+@app.post("/generate_report")
+async def generate_report(payload: Dict):
+    try:
+        doc_name = payload.get("doc_name", "document")
+        clauses = payload.get("clauses", [])
+        top3 = payload.get("top3_analyses", [])
+        extra = payload.get("extra_notes", "")
 
-        except Exception as e:
-            # Total failure fallback for an individual clause
-            errors.append({
-                "clause_id": cid,
-                "stage": "analysis_loop",
-                "error": str(e),
-                "traceback": traceback.format_exc()
-            })
-            analyses.append({
-                "clause": c,
-                "classification": {"label": "error"},
-                "cases": [],
-                "compliance": {"risk_level": "Medium"},
-                "explainability": {"headline": "Error"}
-            })
+        analysis_payload = {
+            "doc_name": doc_name,
+            "clauses": clauses,
+            "top3_analyses": top3,
+            "extra_notes": extra
+        }
 
-    save_json({"analyses": analyses, "errors": errors}, f"{ST}/{fid}_analysis.json")
+        html = generate_report_html(analysis_payload)
+        return {"report": html}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
-    return {"analyses": analyses, "errors": errors}
-# ----------------------------------------------------
-
-
-# ----------------------------------------------------
-# REPORT GENERATION
-# ----------------------------------------------------
-@app.get("/generate_report/{fid}")
-async def generate_report(fid: str):
-    analysis_path = f"{ST}/{fid}_analysis.json"
-
-    if not os.path.exists(analysis_path):
-        return {"error": "analysis not found"}
-
-    data = load_json(analysis_path)
-    html = generate_report_html(data)
-
-    html_path = f"{ST}/{fid}.html"
-
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html)
-
-    return {"report": html_path}
-# ----------------------------------------------------
+if __name__ == "__main__":
+    uvicorn.run("backend.app:app", host="0.0.0.0", port=8000, reload=True)

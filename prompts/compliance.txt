@@ -4,7 +4,7 @@ Task: For the clause and optional cases, return EXACT JSON:
 {"risk_level":"Low|Medium|High","provisions":["..."],"explanation":["bullet1","bullet2"],"suggested_fix":"single paragraph rewrite","certainty":0.00,"citation_needed":true}
 
 Clause:
-<<<CLAUSE_TEXT>>>
+<<>>
 
-Cases:
-<<<CASES_JSON>>>
+Cases JSON:
+<<>>

@@ -13,6 +13,7 @@ from backend.agents.retriever import retrieve_cases_for_clause
 from backend.agents.compliance import analyze_compliance
 from backend.agents.explainer import explain_clause
 from backend.agents.report_generator import generate_report_html
+from backend.agents.risk_scanner import quick_risk
 
 app = FastAPI()
 
@@ -68,6 +69,8 @@ async def process_document(file: UploadFile = File(...)):
 # ----------------------------------------------------
 # ANALYZE DOCUMENT (SAFE, ERROR-PROOF)
 # ----------------------------------------------------
+RISK_SCORE = {"High": 3, "Medium": 2, "Low": 1}
+
 @app.post("/analyze_document/{fid}")
 async def analyze_document(fid: str):
     js = f"{ST}/{fid}.json"
@@ -77,36 +80,89 @@ async def analyze_document(fid: str):
 
     data = load_json(js)
     clauses = data.get("clauses", [])
+    errors = []
+    risk_summary = []
 
-    analyses = []
-    errors = []  # collect all errors safely
-
+    # ------------------------------------------------------------
+    # 1) QUICK RISK SCAN FOR ALL CLAUSES
+    # ------------------------------------------------------------
     for c in clauses:
-        clause_text = c.get("text", "")
+        text = c.get("text", "")
         cid = c.get("clause_id", "unknown")
 
         try:
-            # -----------------------------
+            risk = quick_risk(text)
+        except Exception as e:
+            risk = "Medium"
+            errors.append({"clause_id": cid, "stage": "quick_risk", "error": str(e)})
+
+        risk_summary.append({
+            "clause_id": cid,
+            "text": text,
+            "risk": risk
+        })
+
+    # ------------------------------------------------------------
+    # 2) SORT CLAUSES BY RISK (High -> Medium -> Low)
+    # ------------------------------------------------------------
+    sorted_risks = sorted(
+        risk_summary,
+        key=lambda x: RISK_SCORE.get(x["risk"], 1),
+        reverse=True
+    )
+
+    # ------------------------------------------------------------
+    # 3) SELECT TOP 3 (OR ALL HIGH-RISK CLAUSES)
+    # ------------------------------------------------------------
+    high_risk_only = [c for c in sorted_risks if c["risk"] == "High"]
+
+    if len(high_risk_only) == 0:
+    # No risky clauses found → return early
+        result = {
+            "status": "no_risky_clauses",
+            "message": "No risky clauses found in the document.",
+            "risk_summary": sorted_risks,
+            "selected_for_full_analysis": [],
+            "full_analyses": [],
+            "errors": errors
+        }
+        save_json(result, f"{ST}/{fid}_analysis.json")
+        return result
+    
+    if len(high_risk_only) >= 3:
+        selected = high_risk_only
+    else:
+        selected = sorted_risks[:3]
+
+    # Convert to dict for clause lookup
+    clause_map = {c["clause_id"]: c for c in clauses}
+
+    full_analyses = []
+
+    # ------------------------------------------------------------
+    # 4) FULL ANALYSIS ONLY FOR SELECTED CLAUSES
+    # ------------------------------------------------------------
+    for item in selected:
+        cid = item["clause_id"]
+        clause_obj = clause_map.get(cid, {})
+        clause_text = clause_obj.get("text", "")
+
+        try:
             # 1) CLASSIFICATION
-            # -----------------------------
             try:
                 classification = classify_clause(clause_text)
             except Exception as e:
                 classification = {"label": "error", "confidence": 0}
                 errors.append({"clause_id": cid, "stage": "classification", "error": str(e)})
 
-            # -----------------------------
             # 2) CASE RETRIEVAL
-            # -----------------------------
             try:
                 cases = retrieve_cases_for_clause(clause_text)
             except Exception as e:
                 cases = []
                 errors.append({"clause_id": cid, "stage": "retriever", "error": str(e)})
 
-            # -----------------------------
-            # 3) COMPLIANCE
-            # -----------------------------
+            # 3) COMPLIANCE ANALYSIS
             try:
                 compliance = analyze_compliance(clause_text, cases)
             except Exception as e:
@@ -118,19 +174,18 @@ async def analyze_document(fid: str):
                 }
                 errors.append({"clause_id": cid, "stage": "compliance", "error": str(e)})
 
-            # -----------------------------
             # 4) EXPLAINABILITY
-            # -----------------------------
             try:
-                label = classification.get("label", "")
-                explanation = explain_clause(clause_text, label)
+                explanation = explain_clause(clause_text, classification)
             except Exception as e:
                 explanation = {"headline": "Error", "bullets": [], "one_line_summary": ""}
                 errors.append({"clause_id": cid, "stage": "explainability", "error": str(e)})
 
-            # Append consistent result
-            analyses.append({
-                "clause": c,
+            # APPEND FINAL ANALYSIS OBJECT
+            full_analyses.append({
+                "clause_id": cid,
+                "clause": clause_obj,
+                "risk": item["risk"],
                 "classification": classification,
                 "cases": cases,
                 "compliance": compliance,
@@ -138,25 +193,105 @@ async def analyze_document(fid: str):
             })
 
         except Exception as e:
-            # Total failure fallback for an individual clause
             errors.append({
                 "clause_id": cid,
                 "stage": "analysis_loop",
-                "error": str(e),
-                "traceback": traceback.format_exc()
-            })
-            analyses.append({
-                "clause": c,
-                "classification": {"label": "error"},
-                "cases": [],
-                "compliance": {"risk_level": "Medium"},
-                "explainability": {"headline": "Error"}
+                "error": str(e)
             })
 
-    save_json({"analyses": analyses, "errors": errors}, f"{ST}/{fid}_analysis.json")
+    # ------------------------------------------------------------
+    # SAVE OUTPUT
+    # ------------------------------------------------------------
+    result = {
+        "risk_summary": sorted_risks,
+        "selected_for_full_analysis": [c["clause_id"] for c in selected],
+        "full_analyses": full_analyses,
+        "errors": errors
+    }
 
-    return {"analyses": analyses, "errors": errors}
+    save_json(result, f"{ST}/{fid}_analysis.json")
+
+    return result
 # ----------------------------------------------------
+
+# ----------------------------------------------------
+# ANALYZE A SINGLE CLAUSE
+# ----------------------------------------------------
+@app.post("/analyze_single_clause/{fid}/{clause_id}")
+async def analyze_single_clause(fid: str, clause_id: int):
+    js = f"{ST}/{fid}.json"
+
+    if not os.path.exists(js):
+        return {"error": "file_id not found"}
+
+    data = load_json(js)
+    clauses = data.get("clauses", [])
+
+    # --- Find the clause ---
+    target_clause = None
+    for c in clauses:
+        if str(c.get("clause_id")) == str(clause_id):
+            target_clause = c
+            break
+
+    if target_clause is None:
+        return {"error": f"Clause ID {clause_id} not found"}
+
+    clause_text = target_clause.get("text", "")
+
+    # ----------------------------------------------------
+    # SAFE WRAPPED ANALYSIS (same flow as multi-clause)
+    # ----------------------------------------------------
+    errors = {}
+
+    # 1) CLASSIFICATION
+    try:
+        classification = classify_clause(clause_text)
+    except Exception as e:
+        errors["classification"] = str(e)
+        classification = {"label": "error", "confidence": 0}
+
+    # 2) CASE RETRIEVAL
+    try:
+        cases = retrieve_cases_for_clause(clause_text)
+    except Exception as e:
+        errors["retriever"] = str(e)
+        cases = []
+
+    # 3) COMPLIANCE
+    try:
+        compliance = analyze_compliance(clause_text, cases)
+    except Exception as e:
+        errors["compliance"] = str(e)
+        compliance = {
+            "risk_level": "Medium",
+            "provisions": [],
+            "explanation": [],
+            "suggested_fix": "",
+            "certainty": 0.3,
+            "citation_needed": True
+        }
+
+    # 4) EXPLAINABILITY
+    try:
+        explanation = explain_clause(clause_text, classification.get("label", ""))
+    except Exception as e:
+        errors["explainability"] = str(e)
+        explanation = {"headline": "Error", "bullets": [], "one_line_summary": ""}
+
+    # ----------------------------------------------------
+    # PACKAGE RESULT
+    # ----------------------------------------------------
+    result = {
+        "clause": target_clause,
+        "classification": classification,
+        "cases": cases,
+        "compliance": compliance,
+        "explainability": explanation,
+        "errors": errors
+    }
+
+    return {"analysis": result}
 
 
 # ----------------------------------------------------

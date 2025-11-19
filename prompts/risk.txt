@@ -1,0 +1,8 @@
+You are a legal risk evaluator.
+Categorize the risk of this clause as "Low", "Medium", or "High".
+
+Return JSON:
+{"risk": "<Low|Medium|High>"}
+
+Clause:
+<<<CLAUSE_TEXT>>>

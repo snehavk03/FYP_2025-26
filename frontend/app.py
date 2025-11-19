@@ -47,14 +47,13 @@ if "clauses" in st.session_state:
         with st.spinner("Analyzing for risky clauses..."):
             r = requests.post(f"{API}/analyze_document/{st.session_state['fid']}")
 
-        # Do NOT show error if analyses missing — handle gracefully
         try:
             result = r.json()
         except:
             st.error("Backend returned invalid JSON.")
             st.stop()
 
-        # Always store analyses even if empty or missing risky ones
+        # Store analyses safely
         st.session_state["analyses"] = result
 
         st.success("Analysis completed!")
@@ -68,27 +67,29 @@ if "analyses" in st.session_state:
 
     st.subheader("Risk Assessment Result")
 
-    # 🌟 If backend explicitly says no risky clauses
-    if result.get("no_risky", False):
+    full_analyses = result.get("full_analyses", [])
+
+    # Filter clauses with High or Medium risk
+    risky_clauses = [c for c in full_analyses if c.get("risk") in ["High", "Medium"]]
+
+    if not risky_clauses:
         st.info("✅ No risky clauses found in the uploaded document.")
-        risky_clauses = []
     else:
-        # If key missing or empty, handle safely
-        risky_clauses = result.get("top_risky", [])
+        for rc in risky_clauses:
+            st.markdown("### 🔴 Clause")
+            st.write(rc["clause"].get("text", ""))
+            st.markdown("**Risk Level:**")
+            st.write(rc.get("risk", "Unknown"))
+            st.markdown("**Explanation:**")
+            explanation = rc.get("explainability", {})
+            st.write(explanation.get("one_line_summary", "No explanation available."))
+            st.markdown("---")
 
-        if risky_clauses:
-            for rc in risky_clauses:
-                st.markdown("### 🔴 High-Risk Clause")
-                st.write(rc["text"])
-                st.markdown("**Reason:**")
-                st.write(rc["explanation"])
-                st.markdown("---")
-        else:
-            st.info("✅ No risky clauses found in the uploaded document.")
 
-    # --------------------------------------------------
-    # 4. USER CAN PICK ANY CLAUSE FOR FULL EXPLANATION
-    # --------------------------------------------------
+# --------------------------------------------------
+# 4. USER CAN PICK ANY CLAUSE FOR FULL EXPLANATION
+# --------------------------------------------------
+if "clauses" in st.session_state:
     st.subheader("Explain Any Clause in Detail")
 
     clauses = st.session_state["clauses"]
@@ -138,6 +139,11 @@ if "analyses" in st.session_state:
             st.write("---")
             st.json(entry)
 
+
+# --------------------------------------------------
+# 5. Generate Final Report
+# --------------------------------------------------
+if "fid" in st.session_state:
     if st.button("Generate Final Report"):
         with st.spinner("Generating report..."):
             r = requests.get(f"{API}/generate_report/{st.session_state['fid']}")
@@ -159,5 +165,3 @@ if "analyses" in st.session_state:
             )
         else:
             st.error("Report not found")
-
-

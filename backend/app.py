@@ -112,27 +112,21 @@ async def analyze_document(fid: str):
     )
 
     # ------------------------------------------------------------
-    # 3) SELECT TOP 3 (OR ALL HIGH-RISK CLAUSES)
+    # 3) SELECT TOP CLAUSES FOR FULL ANALYSIS
     # ------------------------------------------------------------
     high_risk_only = [c for c in sorted_risks if c["risk"] == "High"]
 
+    # Handle no high-risk clauses gracefully
     if len(high_risk_only) == 0:
-    # No risky clauses found → return early
-        result = {
-            "status": "no_risky_clauses",
-            "message": "No risky clauses found in the document.",
-            "risk_summary": sorted_risks,
-            "selected_for_full_analysis": [],
-            "full_analyses": [],
-            "errors": errors
-        }
-        save_json(result, f"{ST}/{fid}_analysis.json")
-        return result
-    
-    if len(high_risk_only) >= 3:
-        selected = high_risk_only
+        # No High risk clauses → still select top 3 for analysis
+        if len(sorted_risks) == 0:
+            selected = []
+        elif len(sorted_risks) >= 3:
+            selected = sorted_risks[:3]
+        else:
+            selected = sorted_risks
     else:
-        selected = sorted_risks[:3]
+        selected = high_risk_only
 
     # Convert to dict for clause lookup
     clause_map = {c["clause_id"]: c for c in clauses}
@@ -210,9 +204,9 @@ async def analyze_document(fid: str):
     }
 
     save_json(result, f"{ST}/{fid}_analysis.json")
-
     return result
 # ----------------------------------------------------
+
 
 # ----------------------------------------------------
 # ANALYZE A SINGLE CLAUSE

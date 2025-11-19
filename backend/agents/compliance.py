@@ -10,7 +10,7 @@ def analyze_compliance(clause_text, cases_json):
         .replace("<<<CASES_JSON>>>", json.dumps(cases_json, ensure_ascii=False))
 
     # Gemini response object
-    resp = call_gemini(prompt, temperature=0.0, max_output_tokens=400)
+    resp = call_gemini(prompt, temperature=0.0, max_output_tokens=600)
 
     # Extract text safely
     raw_text = resp.get("text", "") if isinstance(resp, dict) else str(resp)

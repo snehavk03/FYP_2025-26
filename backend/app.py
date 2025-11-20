@@ -291,22 +291,62 @@ async def analyze_single_clause(fid: str, clause_id: int):
 # ----------------------------------------------------
 # REPORT GENERATION
 # ----------------------------------------------------
+from docx import Document
+from docx.shared import Pt
+import json
+
 @app.get("/generate_report/{fid}")
 async def generate_report(fid: str):
-    analysis_path = f"{ST}/{fid}_analysis.json"
+    """
+    Build DOCX using only:
+    - st.session_state["clauses"]
+    - st.session_state["detailed"]
+    - st.session_state["detailed_analyses"]
+    """
 
+    analysis_path = f"{ST}/{fid}_analysis.json"
     if not os.path.exists(analysis_path):
         return {"error": "analysis not found"}
 
     data = load_json(analysis_path)
-    html = generate_report_html(data)
 
-    html_path = f"{ST}/{fid}.html"
+    # Pull data exactly as frontend saved it
+    risky = data.get("risky", [])
+    clauses = data.get("clauses", [])
+    detailed = data.get("detailed", [])
+    detailed_analyses = data.get("detailed_analyses", [])
 
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html)
+    total_clauses = len(clauses)
+    risky_count = len(risky)  # High + Medium count
 
-    return {"report": html_path}
+    # Create DOCX
+    from docx import Document
+    import json
+
+    doc = Document()
+
+    doc.add_heading("Legal Compliance Report", level=1)
+
+    # Summary
+    doc.add_heading("📌 Summary", level=2)
+    doc.add_paragraph(f"Total Clauses: {total_clauses}")
+    doc.add_paragraph(f"High + Medium Risk : {risky_count}")
+    doc.add_paragraph(f"Low Risk : {total_clauses-risky_count}")
+
+    # User-triggered risky analyses
+    doc.add_heading("Risky Clauses Analysis", level=2)
+    doc.add_paragraph(json.dumps(detailed, indent=2, ensure_ascii=False))
+
+    # Manual Detailed Analyses (search/explain)
+    doc.add_heading("User Selected Clauses Analysis", level=2)
+    doc.add_paragraph(json.dumps(detailed_analyses, indent=2, ensure_ascii=False))
+
+    # Save DOCX
+    output_path = f"{ST}/{fid}.docx"
+    doc.save(output_path)
+
+    return {"report": output_path}
+
 # ----------------------------------------------------
 
 @app.post("/scan_risky/{fid}")
@@ -339,3 +379,22 @@ async def scan_risky(fid: str):
         "status": "ok",
         "risky_clauses": risky
     }
+
+@app.post("/save_user_analyses/{fid}")
+async def save_user_analyses(fid: str, payload: dict):
+
+    path = f"{ST}/{fid}_analysis.json"
+
+    canonical = {
+        "risky": payload.get("risky", []),
+        "clauses": payload.get("clauses", []),
+        "detailed": payload.get("detailed", []),
+        "detailed_analyses": payload.get("detailed_analyses", [])
+    }
+
+    try:
+        save_json(canonical, path)
+    except Exception as e:
+        return {"error": f"Failed to save: {e}"}
+
+    return {"status": "saved", "file": path}

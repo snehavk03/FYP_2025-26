@@ -148,28 +148,66 @@ if "clauses" in st.session_state:
             st.json(entry)
 
 
-# --------------------------------------------------
-# 5. Generate Final Report
-# --------------------------------------------------
-if "fid" in st.session_state:
-    if st.button("Generate Final Report"):
+    # --------------------------------------------------
+    # 5. Generate Final Report
+    # --------------------------------------------------
+    if st.button("Generate Final Report (DOCX)"):
+
+        fid = st.session_state.get("fid")
+        if not fid:
+            st.error("No file ID found. Upload a document first.")
+            st.stop()
+
+        # ---- 1. Prepare JSON to send ----
+        payload = {
+            "risky": st.session_state.get("risky", []),
+            "clauses": st.session_state.get("clauses", []),
+            "detailed": st.session_state.get("detailed", []),
+            "detailed_analyses": st.session_state.get("detailed_analyses", []),
+        }
+
+        # ---- 2. Send to backend ----
+        save_res = requests.post(
+            f"{API}/save_user_analyses/{fid}",
+            json=payload
+        )
+
+        try:
+            save_data = save_res.json()
+        except:
+            st.error("Backend returned invalid JSON while saving.")
+            st.stop()
+
+        if "error" in save_data:
+            st.error("Failed to save analysis: " + save_data["error"])
+            st.stop()
+
+        # ---- 3. Now generate report ----
         with st.spinner("Generating report..."):
-            r = requests.get(f"{API}/generate_report/{st.session_state['fid']}")
+            r = requests.get(f"{API}/generate_report/{fid}")
 
         try:
             data = r.json()
         except:
-            st.error("Report generation failed")
+            st.error("Report generation failed (invalid backend JSON).")
             st.stop()
 
-        if "report" in data:
-            st.success("Report generated!")
-            st.write(f"Report saved at: {data['report']}")
-            st.download_button(
-                label="Download Report",
-                data=open(data["report"], "rb").read(),
-                file_name="legal_report.html",
-                mime="text/html"
-            )
-        else:
-            st.error("Report not found")
+        if "report" not in data:
+            st.error("Report not found in backend response.")
+            st.stop()
+
+        filepath = data["report"]
+
+        st.success("Report generated successfully!")
+
+        # ---- 4. Download Button ----
+        try:
+            with open(filepath, "rb") as f:
+                st.download_button(
+                    label="⬇️ Download DOCX Report",
+                    data=f.read(),
+                    file_name="legal_report.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                )
+        except FileNotFoundError:
+            st.error("The generated DOCX file was not found on the server.")

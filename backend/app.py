@@ -328,18 +328,93 @@ async def generate_report(fid: str):
     doc.add_heading("Legal Compliance Report", level=1)
 
     # Summary
-    doc.add_heading("📌 Summary", level=2)
+    doc.add_heading("Summary", level=2)
     doc.add_paragraph(f"Total Clauses: {total_clauses}")
     doc.add_paragraph(f"High + Medium Risk : {risky_count}")
     doc.add_paragraph(f"Low Risk : {total_clauses-risky_count}")
 
-    # User-triggered risky analyses
-    doc.add_heading("Risky Clauses Analysis", level=2)
-    doc.add_paragraph(json.dumps(detailed, indent=2, ensure_ascii=False))
+    # # User-triggered risky analyses
+    # doc.add_heading("Risky Clauses Analysis", level=2)
+    # doc.add_paragraph(json.dumps(detailed, indent=2, ensure_ascii=False))
 
-    # Manual Detailed Analyses (search/explain)
-    doc.add_heading("User Selected Clauses Analysis", level=2)
-    doc.add_paragraph(json.dumps(detailed_analyses, indent=2, ensure_ascii=False))
+    # # Manual Detailed Analyses (search/explain)
+    # doc.add_heading("User Selected Clauses Analysis", level=2)
+    # doc.add_paragraph(json.dumps(detailed_analyses, indent=2, ensure_ascii=False))
+
+    # ------------------------------------------------------------
+    # Add Detailed Clause Analyses Section
+    # ------------------------------------------------------------
+    doc.add_heading("Risky Clause Analysis", level=2)
+
+    detailed = data.get("detailed", [])
+
+    for analysis in detailed:
+
+        item = analysis.get("analysis", {}) 
+        clause = item.get("clause", {})
+        compliance = item.get("compliance", {})
+        explainability = item.get("explainability", {})
+
+        cid = clause.get("clause_id", "N/A")
+        text = clause.get("text", "")
+
+        explanation_list = compliance.get("explanation", [])
+        suggested_fix = compliance.get("suggested_fix", "")
+        summary = explainability.get("one_line_summary", "")
+
+        doc.add_heading(f"Clause {cid}", level=3)
+        doc.add_paragraph(f"Clause Text:\n{text}")
+
+        # Explanation list
+        doc.add_paragraph("Explanation:")
+        if isinstance(explanation_list, list):
+            for exp in explanation_list:
+                doc.add_paragraph(f"{exp}", style="List Bullet")
+        else:
+            doc.add_paragraph("No explanation available.")
+
+        # Suggested fix
+        doc.add_paragraph(f"Suggested Fix:\n{suggested_fix}")
+
+        # One-line summary
+        doc.add_paragraph(f"One-line Summary:\n{summary}")
+        doc.add_paragraph("\n")
+
+    doc.add_heading("User Selected Clause Analysis", level=2)
+
+    detailed_analyses = data.get("detailed_analyses", [])
+
+    for item in detailed_analyses:
+
+        clause = item.get("clause", {})
+        compliance = item.get("compliance", {})
+        explainability = item.get("explainability", {})
+
+        cid = clause.get("clause_id", "N/A")
+        text = clause.get("text", "")
+
+        explanation_list = compliance.get("explanation", [])
+        suggested_fix = compliance.get("suggested_fix", "")
+        summary = explainability.get("one_line_summary", "")
+
+        doc.add_heading(f"Clause {cid}", level=3)
+        doc.add_paragraph(f"Clause Text:\n{text}")
+
+        # Explanation list
+        doc.add_paragraph("Explanation:")
+        if isinstance(explanation_list, list):
+            for exp in explanation_list:
+                doc.add_paragraph(f"{exp}", style="List Bullet")
+        else:
+            doc.add_paragraph("No explanation available.")
+
+        # Suggested fix
+        doc.add_paragraph(f"Suggested Fix:\n{suggested_fix}")
+
+        # One-line summary
+        doc.add_paragraph(f"One-line Summary:\n{summary}")
+        doc.add_paragraph("\n")
+
 
     # Save DOCX
     output_path = f"{ST}/{fid}.docx"
